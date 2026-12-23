@@ -28586,6 +28586,11 @@ function tripsyParseMatchTrips(dayKey, trips, fields) {
 function tripsyParseIdentValue(v) {
   return String(v == null ? '' : v).trim().toLowerCase().replace(/\s+/g, ' ');
 }
+// A flight/train number for identity checks: letters and digits only, so
+// "AA 117", "aa-117" and "AA117" are one number.
+function tripsyParseFlightNumberIdent(v) {
+  return String(v == null ? '' : v).toLowerCase().replace(/[^a-z0-9]/g, '');
+}
 // A parsed event can be a CANCELLATION rather than a booking ("Build the
 // cancellation proposal," 2026-11-24): `action: 'cancel'` on a proposal event
 // means the source says this booking (or one leg of it) was cancelled. Its
@@ -28622,7 +28627,9 @@ function tripsyCancellationTargets(pev, trips) {
   const startOf = raw => String(raw.startsAt || raw.departureAt || '');
   const start = String(f.startsAt || f.departureAt || '').slice(0, 16);
   const idKeys = ['transportNumber', 'name'].filter(k => tripsyParseIdentValue(f[k]));
-  const idMatches = (x, k) => tripsyParseIdentValue(x.raw[k]) === tripsyParseIdentValue(f[k]);
+  const idMatches = (x, k) => k === 'transportNumber'
+    ? tripsyParseFlightNumberIdent(x.raw[k]) === tripsyParseFlightNumberIdent(f[k])
+    : tripsyParseIdentValue(x.raw[k]) === tripsyParseIdentValue(f[k]);
   const conf = tripsyParseIdentValue(f.confirmation);
   if (!conf) {
     if (!start || !idKeys.length) return [];
@@ -28663,8 +28670,19 @@ function tripsyProposalEventIsDuplicate(pev, trips) {
       const newConf = tripsyParseIdentValue(f.confirmation);
       const oldConf = tripsyParseIdentValue(raw.confirmation);
       if (newConf && oldConf && newConf !== oldConf) continue;
+      // A flight number is compared ignoring spaces and punctuation ("AA 117"
+      // is "AA117" -- found 2026-12-22, when that space alone kept a re-sent
+      // confirmation from being recognised and it surfaced as a conflict with
+      // itself). And once both sides carry a number and it matches, a
+      // transportation leg's NAME is not compared: a parser's own title
+      // ("Flight AA 117 JFK to LAX") says nothing the number and times do not.
+      const newNum = tripsyParseFlightNumberIdent(f.transportNumber);
+      const oldNum = tripsyParseFlightNumberIdent(raw.transportNumber);
+      if (newNum && oldNum !== newNum) continue;
+      const numberMatched = resource === 'transportation' && !!newNum;
       let differs = false;
-      for (const key of ['name', 'company', 'transportNumber', 'category']) {
+      for (const key of ['name', 'company', 'category']) {
+        if (key === 'name' && numberMatched) continue;
         const nv = tripsyParseIdentValue(f[key]);
         if (nv && tripsyParseIdentValue(raw[key]) !== nv) { differs = true; break; }
       }

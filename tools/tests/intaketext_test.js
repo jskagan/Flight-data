@@ -40,10 +40,11 @@ const assert = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) pro
 const dupSrc = extractFn('tripsyProposalEventIsDuplicate');
 assert(/const newConf = tripsyParseIdentValue\(f\.confirmation\);\s*\n\s*const oldConf = tripsyParseIdentValue\(raw\.confirmation\);\s*\n\s*if \(newConf && oldConf && newConf !== oldConf\) continue;/.test(dupSrc),
   'THE FIX: a tracked event with a DIFFERENT confirmation number is skipped, not matched');
-const identIdx = dupSrc.indexOf("for (const key of ['name', 'company', 'transportNumber', 'category'])");
-assert(identIdx > 0 && dupSrc.indexOf('const newConf') < identIdx, 'the confirmation guard runs before the existing identity-field loop, which is otherwise untouched');
+const identIdx = dupSrc.indexOf("for (const key of ['name', 'company', 'category'])");
+assert(identIdx > 0 && dupSrc.indexOf('const newConf') < identIdx, 'the confirmation guard runs before the identity-field loop');
 
 eval(extractFn('tripsyParseIdentValue'));
+eval(extractFn('tripsyParseFlightNumberIdent'));
 eval(extractFn('tripsyProposalIsCancellation')); // the duplicate check now skips cancellations first
 eval(dupSrc.replace(/^function /, 'var tripsyProposalEventIsDuplicate = function '));
 const pev = (resource, fields) => ({ tripsyResource: resource, fields, resolution: 'pending' });

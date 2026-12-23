@@ -24,7 +24,7 @@ function extractFn(name) {
 }
 const assert = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
 
-const src = ['tripsyParseIdentValue', 'tripsyProposalIsCancellation', 'tripsyCancellationTargets', 'tripsyProposalEventIsDuplicate']
+const src = ['tripsyParseIdentValue', 'tripsyParseFlightNumberIdent', 'tripsyProposalIsCancellation', 'tripsyCancellationTargets', 'tripsyProposalEventIsDuplicate']
   .map(extractFn).join('\n');
 const api = new Function(`
   const tripsyEventKey = raw => raw ? raw.resource + ':' + raw.id : null;

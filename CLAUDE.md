@@ -547,7 +547,13 @@ step 4; git history has it if ever needed.
   `confirmation` and they differ; an absent one on either side still never counts against
   identity, so the same confirmation forwarded twice still dedupes. Note the sweep is trip-blind
   by design (it scans every trip), which is exactly why the confirmation is the discriminator
-  that matters. `intaketext_test.js`. `tripsyAutoIgnoreDuplicateProposals` sweeps every still-pending
+  that matters. `intaketext_test.js`. **Flight numbers compare by letters and digits only**
+  ("Fix the duplicate check," 2026-12-22 — a re-sent AA117 parsed as "AA 117" was not recognised
+  and surfaced as a conflict with itself): `tripsyParseFlightNumberIdent` strips spaces and
+  punctuation, in the duplicate check and in `tripsyCancellationTargets`; and once a
+  transportation leg's number matches, its NAME is not compared (a parser-made title adds
+  nothing). With no number on the parsed side, a differing name still keeps the leg reviewable.
+  `dupeproposals_test.js`. `tripsyAutoIgnoreDuplicateProposals` sweeps every still-pending
   proposal event, resolving duplicates exactly as a manual Reject would (`resolution:'rejected'` +
   `autoIgnored:'duplicate'`, same finish bookkeeping when a proposal empties out, one persist per
   sweep, no-op while trips aren't loaded). Three call sites: `syncTripsyRelays` right after

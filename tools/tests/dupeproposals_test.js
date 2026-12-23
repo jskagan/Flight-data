@@ -45,6 +45,7 @@ assert(review.indexOf('tripsyAutoIgnoreDuplicateProposals()') > -1
 
 // ---- executed: the identity predicate ----
 eval(extractFn('tripsyParseIdentValue'));
+eval(extractFn('tripsyParseFlightNumberIdent'));
 eval(extractFn('tripsyProposalIsCancellation')); // the duplicate check now skips cancellations first
 eval(extractFn('tripsyProposalEventIsDuplicate').replace(/^function /, 'var tripsyProposalEventIsDuplicate = function '));
 const trips = [{
@@ -68,6 +69,14 @@ assert(tripsyProposalEventIsDuplicate(pev('transportation', { company: 'NetJets'
   'a flight matched on company + number + times is a duplicate');
 assert(tripsyProposalEventIsDuplicate(pev('transportation', { company: 'NetJets', transportNumber: '456', departureAt: '2026-09-08T10:00:00' }), trips) === false,
   'same times but a different flight number is NOT identical');
+// "Fix the duplicate check" (2026-12-22): "AA 117" vs "AA117" surfaced a re-sent
+// confirmation as a conflict with itself.
+assert(tripsyProposalEventIsDuplicate(pev('transportation', { company: 'NetJets', transportNumber: '1 2-3', departureAt: '2026-09-08T10:00:00', arrivalAt: '2026-09-08T14:00:00' }), trips) === true,
+  'a flight number differing only by spaces/punctuation ("1 2-3" vs "123") is the same number');
+assert(tripsyProposalEventIsDuplicate(pev('transportation', { name: 'Flight 123 AAA to BBB', transportNumber: '123', departureAt: '2026-09-08T10:00:00', arrivalAt: '2026-09-08T14:00:00' }), trips) === true,
+  'with the number matched, a parser-made title on a transportation leg does not defeat identity');
+assert(tripsyProposalEventIsDuplicate(pev('transportation', { name: 'Flight AAA to BBB', departureAt: '2026-09-08T10:00:00', arrivalAt: '2026-09-08T14:00:00' }), trips) === false,
+  'with NO number on the parsed side, a differing name still keeps the leg reviewable');
 assert(tripsyProposalEventIsDuplicate(pev('activity', { name: 'Dinner at Le Bernardin' }), trips) === false,
   'no start time at all -> no identity to establish, never auto-ignored');
 assert(tripsyProposalEventIsDuplicate(pev('hosting', { name: 'The Carlyle', startsAt: '2026-09-08T15:00:00', endsAt: '2026-09-12T11:00:00' }), trips) === false,
