@@ -75,6 +75,8 @@ assert(/ov\.style\.zIndex = '2147483100';/.test(dialogFn), 'same z-index tier as
   global.tripsyRawToDisplay = () => ({});
   global.tripsyBlankRaw = () => ({});
   global.tripsyMintLocalId = () => 1;
+  eval(extractFn('tripsyTripFlightDates'));
+  eval(extractFn('tripsyApplyFlightDatesToTrips'));
   eval(applyFn.replace(/^function applyTripsyChangeToTrips/, 'var applyTripsyChangeToTrips = function'));
 
   const mk = (resource, id, start) => ({ id: `${resource}-${id}`, summary: `ev${id}`, start, tripsyRaw: { resource, id } });

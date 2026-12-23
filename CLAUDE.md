@@ -562,6 +562,53 @@ step 4; git history has it if ever needed.
   flashes a badge), `runTripsyLocalParse` after staging (subtracting from the toast count so
   hidden duplicates aren't announced), and the top of `renderTripsyParseReview` as the last line
   of defense before anything renders.
+- **Trips the owner is not on are listed last, under "Other Trips", naming who is on them** ("When
+  there are trips listed with flights that I am not on, list those trips below the trips I am on on
+  the my trips page under a heading 'Other Trips' and for each trip indicate who is on that trip in
+  its heading," 2026-12-23). Who is on a trip is `tripsyTripTravelers(trip)` (pure): the trip's own
+  `travelers` string (a new **Travelers** field on the Edit Trip form; clearing it saves; the relay's
+  `edit_trip` accepts it) when set, else every name its visible FLIGHTS list —
+  `tripsyFlightPassengerNames(raw)`: the leg's new `passengers` field (in `TRIPSY_EDIT_FIELDS` and
+  the in-app parser's keys), else a "Passengers: …" / "Travelers: …" sentence in its notes.
+  `tripsyTripIsOthers(trip)`: travelers are KNOWN and none is the owner
+  (`TRIPSY_OWNER_TRAVELER_FIRST_NAMES`, first-name match) — a trip that names nobody stays with the
+  owner's. `renderTripsyEventsListImpl` takes those trips out of the current list and the past-year
+  sections and renders them after Past Trips under an "Other Trips" heading, past ones included;
+  such a card's header shows "· <names>" (`data-tripsy-trip-travelers`). Home, Travel View and the
+  watch feed are unchanged. `othertrips_test.js`.
+- **A trip's dates follow its flights** ("When there flights to and/or from a location where there
+  is a trip, use the departure and arrival dates of those flights as the beginning and end dates
+  for that trip," 2026-12-23 — the New York weekend was stored Feb 12–14 with flights on Feb 10
+  and Feb 17, so events on the travel days fell outside it). `tripsyTripFlightDates(trip)` (pure):
+  the trip's FIRST flight by departure sets `start` when nothing else on the trip is dated before
+  it; the flight that LANDS last sets `end` (its arrival day) when nothing else is dated after it;
+  a mid-trip flight decides neither, hidden and undated flights are ignored, and a trip with no
+  flights keeps its dates. `tripsyApplyFlightDatesToTrips` applies it (same object when nothing
+  changes; never reorders) at the end of `applyTripsyChangeToTrips` — so a hand edit of the dates
+  is overridden while bounding flights exist — and in `ensureTripsyDecrypted`, which corrects
+  saved trips in memory; the next ordinary save carries them. Six live trips changed on the day.
+  `flightdates_test.js`.
+- **A Los Angeles dinner, show or game is never offered for a trip** ("When there are restaurant
+  or theater or sports reservations that are in or around Los Angeles, do not ask to include them
+  in any trip," 2026-12-23 — home-town reservations were being offered a new trip of their own).
+  `tripsyProposalEventIsLocalOuting(pev)` (pure): an ACTIVITY whose category is in
+  `TRIPSY_LOCAL_OUTING_CATEGORIES` (dining, concert/theater, sports, and — "Delete general events around la as well," same day —
+  the plain `event` category) at an address
+  `tripsyAddressIsLaArea` accepts — California AND a ZIP 900xx–918xx or a city segment in
+  `TRIPSY_LA_AREA_PLACES`, so Brentwood TN, Venice FL and Mammoth Lakes never match; no address
+  means no judgement. `tripsyAutoIgnoreDuplicateProposals` resolves such an event `rejected` with
+  `autoIgnored: 'local'`, exactly as it does a duplicate. Other LA activities (an appointment, an
+  uncategorized one), lodging, transportation and cancellations are still shown. `localouting_test.js`.
+- **A trip card's review badge opens Review Parsed Docs SCOPED to that trip** ("Most of these
+  events should not be showing up when I click the review button for the ny trip," 2026-12-23 —
+  the badge opened the whole queue). The badge calls `navigate('tripsyparsereview', tripKey)`;
+  `navigate` sets `tripsyParseReviewTripKey` (cleared on any other way in, kept across a
+  re-render of the open page). `tripsyParseReviewScope(proposals, trips, tripKey)` (pure) keeps
+  each proposal's pending events that `tripsyProposalEventTripKeys` puts on that trip — the ONE
+  rule the badge count also uses — as shallow copies holding the same event objects. A bar reads
+  "Showing only items for <trip> · N other items waiting" with **Show all**; new-trip cluster
+  offers are hidden while scoped; a scope with nothing left falls back to everything and says so.
+  `reviewscope_test.js`.
 - **A parsed event can be a CANCELLATION** ("Build the cancellation proposal," 2026-11-24 —
   without it a cancellation email parsed to "empty" and was never seen). A proposal event with
   `action: 'cancel'` names a tracked booking or leg; its `fields` only identify it (confirmation,

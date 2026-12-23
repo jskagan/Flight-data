@@ -90,7 +90,7 @@ has('tripsyParseCancellationRowHtml', /No matching event[\s\S]*Dismiss/, 'no mat
 has('renderTripsyParseReview', /type: 'delete_event'[\s\S]*if \(ok\) deleted\.push[\s\S]*resolution: 'cancelled'/,
   'Delete runs delete_event per ticked event, then resolves the proposal as cancelled');
 has('renderTripsyParseReview', /deleted\.length < targets\.length[\s\S]*return;/, 'a partial failure keeps the proposal pending');
-has('renderTripsyEventsListImpl', /tripsyProposalIsCancellation\(ev\)[\s\S]*tripsyCancellationTargets\(ev, trips\)/,
+has('tripsyProposalEventTripKeys', /tripsyProposalIsCancellation\(ev\)[\s\S]*tripsyCancellationTargets\(ev, trips\)/,
   'the trip-card badge counts a cancellation on the trip holding its event');
 assert(/async finishTripsyParseProposalEvent\(proposalId, eventId, patch\)/.test(html)
   && /rejectTripsyParseProposalEvent\(proposalId, eventId\) \{\s*return this\.finishTripsyParseProposalEvent\(proposalId, eventId, \{ resolution: 'rejected' \}\)/.test(html),

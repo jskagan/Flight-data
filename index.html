@@ -6189,7 +6189,7 @@ const TRIPSY_TRIP_EDIT_KNOWN_TYPES = ['edit_event', 'delete_event', 'create_even
 const TRIPSY_TRIP_EDIT_KEY_RE = /^tripsy-pending-[a-z0-9]{4,32}$/;
 const TRIPSY_TRIP_EDIT_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 // The trip fields a relay may set, on create_trip and edit_trip alike.
-const TRIPSY_TRIP_EDIT_TRIP_FIELDS = ['name', 'start', 'end', 'location'];
+const TRIPSY_TRIP_EDIT_TRIP_FIELDS = ['name', 'start', 'end', 'location', 'travelers'];
 // Turns a relayed create_trip / edit_trip into the plain change object
 // Store.queueTripsyChange takes -- the exact shape a hand-made trip's change
 // has ({id, type, createdAt, tripKey, name, start, end}, plus location) -- or
@@ -7367,7 +7367,13 @@ async function navigate(view, param) {
     else if (view === "resolved") await renderResolvedIssues();
     else if (view === "trends") await renderTrends();
     else if (view === "tripsytrips") await renderTripsyTrips();
-    else if (view === "tripsyparsereview") await renderTripsyParseReview();
+    else if (view === "tripsyparsereview") {
+      // A trip card's review badge passes its trip key, and the page then lists
+      // only that trip's items; any other way in shows everything. A re-render of
+      // the page already showing (no param) keeps the scope it has.
+      if (param !== undefined || previousView !== 'tripsyparsereview') tripsyParseReviewTripKey = param || null;
+      await renderTripsyParseReview();
+    }
     else if (view === "reservations") await renderReservations();
     else if (view === "psbalance") await renderPsBalance();
     else if (view === "psinvoices") await renderPsInvoices();
@@ -25351,6 +25357,106 @@ function tripsyReHomeMovedEvent(change) {
 // reference. Display fields are re-derived with tripsyRawToDisplay, the same
 // lockstep mirror of tools/build_tripsy_snapshot.py the pending-edit overlay
 // already used, so an edited event looks byte-for-byte like a refreshed one.
+// ---- Who is on a trip ("When there are trips listed with flights that I am not
+// on, list those trips below the trips I am on ... under a heading 'Other Trips'
+// and for each trip indicate who is on that trip in its heading," 2026-12-23) ----
+// The owner's own first names, lowercased, as a passenger list would spell them.
+const TRIPSY_OWNER_TRAVELER_FIRST_NAMES = ['jon', 'jonathan'];
+// Pure. "A B (seat 7C) and C D; E" -> ['A B', 'C D', 'E'].
+function tripsyParseTravelerNames(text) {
+  const out = [];
+  String(text == null ? '' : text).replace(/\([^)]*\)/g, ' ')
+    .split(/\s*(?:,|;|\n|&|\band\b)\s*/i)
+    .map(x => x.replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
+    .forEach(n => { if (n && !out.some(o => o.toLowerCase() === n.toLowerCase())) out.push(n); });
+  return out;
+}
+// Pure. A leg's passengers: its own Passengers field, else a "Passengers: ..."
+// or "Travelers: ..." sentence in its notes (how parsed confirmations have
+// recorded them so far). [] when the leg does not say.
+function tripsyFlightPassengerNames(raw) {
+  if (!raw) return [];
+  if (String(raw.passengers || '').trim()) return tripsyParseTravelerNames(raw.passengers);
+  const m = String(raw.notes || '').match(/\b(?:travell?ers?|passengers?)\s*:\s*([^\n]*?)(?:\.(?:\s|$)|\n|$)/i);
+  return m ? tripsyParseTravelerNames(m[1]) : [];
+}
+// Pure. Who is on the trip: the trip's own Travelers field when set, else every
+// name its (visible) flights list. [] = not known.
+function tripsyTripTravelers(trip) {
+  if (!trip) return [];
+  if (String(trip.travelers || '').trim()) return tripsyParseTravelerNames(trip.travelers);
+  const out = [];
+  for (const ev of (trip.events || [])) {
+    const raw = ev && ev.tripsyRaw;
+    if (!raw || ev.hidden || raw.resource !== 'transportation' || raw.category !== 'airplane') continue;
+    for (const n of tripsyFlightPassengerNames(raw)) {
+      if (!out.some(o => o.toLowerCase() === n.toLowerCase())) out.push(n);
+    }
+  }
+  return out;
+}
+function tripsyTravelerIsOwner(name) {
+  const first = String(name || '').trim().toLowerCase().split(/\s+/)[0];
+  return TRIPSY_OWNER_TRAVELER_FIRST_NAMES.includes(first);
+}
+// Pure. Someone else's trip: its travelers are KNOWN and the owner is not among
+// them. A trip that does not say who is on it stays with the owner's own.
+function tripsyTripIsOthers(trip) {
+  const names = tripsyTripTravelers(trip);
+  return names.length > 0 && !names.some(tripsyTravelerIsOwner);
+}
+
+// A trip's dates follow its flights ("When there flights to and/or from a
+// location where there is a trip, use the departure and arrival dates of those
+// flights as the beginning and end dates for that trip," 2026-12-23 -- a New
+// York weekend stored as Feb 12-14 had its flights on Feb 10 and Feb 17, so
+// anything dated on the travel days fell outside the trip). Pure. The trip's
+// FIRST flight (by departure) is the flight there when nothing else on the trip
+// is dated before it: its departure day is the start. The flight that LANDS
+// last is the flight home when nothing else is dated after it: its arrival day
+// is the end. A flight in the middle of a trip decides neither, and a trip with
+// no flights keeps the dates it has. Returns { start, end }, each a day key or
+// null (= leave the stored date alone).
+function tripsyTripFlightDates(trip) {
+  const day = v => { const m = String(v == null ? '' : v).match(/^\d{4}-\d{2}-\d{2}/); return m ? m[0] : null; };
+  const flights = [];
+  let minOther = null, maxOther = null;
+  for (const ev of ((trip && trip.events) || [])) {
+    const raw = ev && ev.tripsyRaw;
+    if (!raw || ev.hidden) continue;
+    const isFlight = raw.resource === 'transportation' && raw.category === 'airplane';
+    const s = day(raw.resource === 'transportation' ? raw.departureAt : raw.startsAt);
+    const e = day(raw.resource === 'transportation' ? raw.arrivalAt : raw.endsAt) || s;
+    if (!s) continue;
+    if (isFlight) { flights.push({ dep: s, arr: e < s ? s : e }); continue; }
+    if (minOther === null || s < minOther) minOther = s;
+    if (maxOther === null || e > maxOther) maxOther = e;
+  }
+  if (!flights.length) return { start: null, end: null };
+  const first = flights.reduce((a, b) => (b.dep < a.dep ? b : a));
+  const last = flights.reduce((a, b) => (b.arr > a.arr ? b : a));
+  return {
+    start: (minOther === null || first.dep <= minOther) ? first.dep : null,
+    end: (maxOther === null || last.arr >= maxOther) ? last.arr : null,
+  };
+}
+// Applies tripsyTripFlightDates to every trip. A trip whose dates already agree
+// is returned as the SAME object, and the array itself when nothing changed, so
+// callers that compare references see no change. Never reorders.
+function tripsyApplyFlightDatesToTrips(trips) {
+  if (!Array.isArray(trips)) return trips;
+  let changed = false;
+  const out = trips.map(t => {
+    const d = tripsyTripFlightDates(t);
+    const start = d.start || t.start || null, end = d.end || t.end || null;
+    if (start === (t.start || null) && end === (t.end || null)) return t;
+    // A start past the end (one side from a flight, the other a stale stored
+    // date) would be an impossible range: stretch the stored side to meet it.
+    changed = true;
+    return { ...t, start, end: (start && end && end < start) ? start : end };
+  });
+  return changed ? out : trips;
+}
 function applyTripsyChangeToTrips(change) {
   const trips = tripsyDecryptedTrips || [];
   const sortEvents = evs => [...evs].sort((a, b) => ((a.start || '') < (b.start || '') ? -1 : ((a.start || '') > (b.start || '') ? 1 : 0)));
@@ -25411,7 +25517,9 @@ function applyTripsyChangeToTrips(change) {
   } else {
     throw new Error(`unknown change type: ${change.type}`);
   }
-  tripsyDecryptedTrips = next;
+  // Flights decide a trip's dates, so every change re-derives them (a flight
+  // added, moved, re-timed or removed; a hand edit of the dates themselves).
+  tripsyDecryptedTrips = tripsyApplyFlightDatesToTrips(next);
 }
 
 const ANTHROPIC_KEY_DRIVE_FILENAME = 'Claude Narrative API Key';
@@ -25614,7 +25722,7 @@ const TRIPSY_LOCAL_PARSE_FIELD_KEYS = {
   hosting: ['name', 'confirmation', 'startsAt', 'endsAt', 'address', 'phone', 'website', 'notes'],
   transportation: ['category', 'confirmation', 'company', 'transportNumber', 'vehicleDescription',
     'departureDescription', 'departureTerminal', 'departureAt', 'arrivalDescription', 'arrivalTerminal', 'arrivalAt',
-    'seatClass', 'seatNumber', 'notes'],
+    'seatClass', 'seatNumber', 'passengers', 'notes'],
 };
 // One flat fields object (the union of the three resources' keys, every key
 // required with '' for not-present) rather than three nested per-resource
@@ -26727,6 +26835,9 @@ const TRIPSY_EDIT_FIELDS = {
     { key: 'arrivalAt', label: 'Time', kind: 'datetime', group: 'arrival' },
     { key: 'seatClass', label: 'Class', kind: 'text', group: 'seat' },
     { key: 'seatNumber', label: 'Number', kind: 'text', group: 'seat' },
+    // Who is on this leg, as names ("Jane Doe, John Doe"). Feeds the My Trips
+    // "Other Trips" section (tripsyTripTravelers).
+    { key: 'passengers', label: 'Passengers', kind: 'text', group: 'seat' },
     ...TRIPSY_TRAVEL_AGENT_FIELDS,
     { key: 'notes', label: 'Notes', kind: 'textarea', group: 'notes' },
   ],
@@ -28076,6 +28187,10 @@ function renderTripsyEditTripPanel(panel, trip, effectiveTrip) {
               <input type="date" data-tripsy-edit-trip-field="end" value="${esc((effectiveTrip.end || '').slice(0, 10))}" class="field-input">
             </label>
           </div>
+          <label style="font-size:13px; font-weight:600; color:var(--text);">
+            <span style="display:block; margin-bottom:6px;">Travelers <span style="font-weight:400; color:var(--muted);">— who is on this trip, separated by commas. A trip without you is listed under Other Trips.</span></span>
+            <input type="text" data-tripsy-edit-trip-field="travelers" value="${esc(effectiveTrip.travelers || '')}" placeholder="${esc(tripsyTripTravelers({ ...effectiveTrip, travelers: '' }).join(', '))}" class="field-input">
+          </label>
         </div>
       </div>
       <div style="display:flex; flex-direction:column; gap:12px; flex-shrink:0;">
@@ -28119,6 +28234,9 @@ function renderTripsyEditTripPanel(panel, trip, effectiveTrip) {
       const oldVal = effectiveTrip[key] || '';
       if (newVal && newVal !== oldVal) changes[key] = newVal;
     });
+    // Travelers may be cleared, so an empty value is a real change here.
+    const travelersVal = panel.querySelector('[data-tripsy-edit-trip-field="travelers"]').value.trim();
+    if (travelersVal !== String(effectiveTrip.travelers || '').trim()) changes.travelers = travelersVal;
     if (Object.keys(changes).length === 0) {
       panel.style.display = "none";
       panel.innerHTML = "";
@@ -28704,6 +28822,46 @@ function tripsyProposalEventIsDuplicate(pev, trips) {
 // compare against, so callers run it AFTER ensureTripsyDecrypted; with trips
 // still null it does nothing rather than guessing. One persist for the whole
 // sweep, and only when something actually changed.
+// Home-town outings are not trip events ("When there are restaurant or theater
+// or sports reservations that are in or around Los Angeles, do not ask to
+// include them in any trip," 2026-12-23 -- dinners in Santa Monica and a Lakers
+// game were being offered a new trip of their own). A parsed ACTIVITY whose
+// category is dining, a show or a game, at an address in the Los Angeles area,
+// is auto-ignored by the same sweep that drops duplicates.
+const TRIPSY_LOCAL_OUTING_CATEGORIES = new Set([
+  'restaurant', 'bar', 'cafe', 'bakery', 'brewery', 'winery',
+  'concert', 'theater', 'theatre', 'sports', 'sport', 'stadium',
+  // "Delete general events around la as well" (same day): a parsed activity
+  // filed simply as an event (a board BBQ, a party).
+  'event',
+]);
+// Lowercased city/neighbourhood names that count as "in or around Los Angeles"
+// when the address also says California. A ZIP of 900xx-918xx counts by itself.
+const TRIPSY_LA_AREA_PLACES = new Set(['los angeles', 'santa monica', 'beverly hills', 'west hollywood',
+  'hollywood', 'north hollywood', 'brentwood', 'westwood', 'century city', 'bel air', 'pacific palisades',
+  'malibu', 'venice', 'marina del rey', 'playa vista', 'playa del rey', 'culver city', 'inglewood',
+  'el segundo', 'manhattan beach', 'hermosa beach', 'redondo beach', 'torrance', 'long beach',
+  'san pedro', 'downtown los angeles', 'koreatown', 'silver lake', 'los feliz', 'echo park',
+  'pasadena', 'south pasadena', 'glendale', 'burbank', 'toluca lake', 'studio city', 'universal city',
+  'sherman oaks', 'encino', 'tarzana', 'woodland hills', 'van nuys', 'calabasas', 'topanga',
+  'hawthorne', 'westchester', 'arcadia', 'san marino', 'alhambra']);
+// Pure. True only for an address that names California AND an LA-area place
+// or ZIP, so Brentwood TN, Venice FL, Hollywood FL and Mammoth Lakes never match.
+function tripsyAddressIsLaArea(address) {
+  const a = String(address == null ? '' : address).toLowerCase();
+  if (!a.trim()) return false;
+  if (!/(^|[\s,])ca(\s+\d{5}(-\d{4})?)?(\s*,\s*(usa?|united states))?\s*$/.test(a) && !/\bcalifornia\b/.test(a)) return false;
+  const zip = a.match(/\b(\d{5})(-\d{4})?\b(?!.*\b\d{5}\b)/);
+  if (zip) { const z = parseInt(zip[1].slice(0, 3), 10); if (z >= 900 && z <= 918) return true; }
+  return a.split(',').map(x => x.trim().replace(/\s+ca(\s+\d{5}(-\d{4})?)?$/, '').trim())
+    .some(seg => TRIPSY_LA_AREA_PLACES.has(seg));
+}
+function tripsyProposalEventIsLocalOuting(pev) {
+  if (!pev || pev.tripsyResource !== 'activity' || tripsyProposalIsCancellation(pev)) return false;
+  const f = pev.fields || {};
+  if (!TRIPSY_LOCAL_OUTING_CATEGORIES.has(String(f.category || '').trim().toLowerCase())) return false;
+  return tripsyAddressIsLaArea(f.address);
+}
 async function tripsyAutoIgnoreDuplicateProposals() {
   if (!isOwner) return 0;
   const trips = tripsyDecryptedTrips;
@@ -28714,8 +28872,10 @@ async function tripsyAutoIgnoreDuplicateProposals() {
     let ignoredHere = 0;
     for (const ev of (proposal.events || [])) {
       if (ev.resolution !== 'pending') continue;
-      if (!tripsyProposalEventIsDuplicate(ev, trips)) continue;
-      Object.assign(ev, { resolution: 'rejected', autoIgnored: 'duplicate', resolvedAt: now });
+      const why = tripsyProposalEventIsDuplicate(ev, trips) ? 'duplicate'
+        : (tripsyProposalEventIsLocalOuting(ev) ? 'local' : '');
+      if (!why) continue;
+      Object.assign(ev, { resolution: 'rejected', autoIgnored: why, resolvedAt: now });
       ignoredHere++;
     }
     if (ignoredHere && proposal.events.every(e => e.resolution !== 'pending')) {
@@ -44962,13 +45122,8 @@ async function renderTripsyEventsListImpl() {
     const parseProposals = await Store.listTripsyParseProposals();
     parseProposals.forEach(p => {
       p.events.filter(e => e.resolution === 'pending').forEach(ev => {
-        const dayKey = tripsyDayKey(ev.fields.startsAt || ev.fields.departureAt);
-        // A cancellation badges the trip(s) holding the event it cancels.
-        const badged = tripsyProposalIsCancellation(ev)
-          ? [...new Set(tripsyCancellationTargets(ev, trips).map(x => x.trip))]
-          : tripsyParseMatchTrips(dayKey, trips);
-        badged.forEach(t => {
-          pendingParseTripCounts.set(t.key, (pendingParseTripCounts.get(t.key) || 0) + 1);
+        tripsyProposalEventTripKeys(ev, trips).forEach(key => {
+          pendingParseTripCounts.set(key, (pendingParseTripCounts.get(key) || 0) + 1);
         });
       });
     });
@@ -45783,6 +45938,7 @@ async function renderTripsyEventsListImpl() {
           <div>
             <div style="display:flex; align-items:center; gap:8px;">
               <div style="font-family:var(--mono); font-size:18px; font-weight:700; color:var(--amber);">${esc(effectiveTrip.name)}</div>
+              ${tripsyTripIsOthers(effectiveTrip) ? `<div data-tripsy-trip-travelers style="font-size:13px; font-weight:600; color:var(--text);">· ${esc(tripsyTripTravelers(effectiveTrip).join(', '))}</div>` : ''}
               ${parseReviewBadgeHtml}
             </div>
             ${subtitle ? `<div style="margin-top:2px; font-size:13px; color:var(--muted);">${esc(subtitle)}</div>` : ''}
@@ -45825,10 +45981,13 @@ async function renderTripsyEventsListImpl() {
     const endK = tripsyDayKey(t.end) || tripsyDayKey(t.start);
     return !!endK && endK < todayK;
   };
-  const currentTrips = trips.filter(t => !isPastTrip(t));
+  // Trips the owner is not on go in their own "Other Trips" section at the
+  // bottom, past ones included, each naming its travelers in its heading.
+  const otherTrips = trips.filter(tripsyTripIsOthers);
+  const currentTrips = trips.filter(t => !isPastTrip(t) && !otherTrips.includes(t));
   const pastByYear = new Map(); // '2011' -> [trips, file order]
   for (const t of trips) {
-    if (!isPastTrip(t)) continue;
+    if (!isPastTrip(t) || otherTrips.includes(t)) continue;
     const y = (tripsyDayKey(t.start) || tripsyDayKey(t.end)).slice(0, 4);
     if (!pastByYear.has(y)) pastByYear.set(y, []);
     pastByYear.get(y).push(t);
@@ -45849,7 +46008,8 @@ async function renderTripsyEventsListImpl() {
       ${open ? yearTrips.map(tripCardHtml).join('') : ''}`;
   }).join('');
   container.innerHTML = [...currentTrips, ...pendingCreateTripPlaceholders].map(tripCardHtml).join('')
-    + (pastYears.length ? `<div style="margin:18px 0 8px; font-size:12px; letter-spacing:1px; text-transform:uppercase; color:var(--muted);">Past Trips</div>${pastSectionsHtml}` : '');
+    + (pastYears.length ? `<div style="margin:18px 0 8px; font-size:12px; letter-spacing:1px; text-transform:uppercase; color:var(--muted);">Past Trips</div>${pastSectionsHtml}` : '')
+    + (otherTrips.length ? `<div data-tripsy-other-trips style="margin:18px 0 8px; font-size:12px; letter-spacing:1px; text-transform:uppercase; color:var(--muted);">Other Trips</div>${otherTrips.map(tripCardHtml).join('')}` : '');
 
   tripsyHidePendingDeleteRows(container); // a Delete still inside its Undo window stays hidden
   tripsyWireAttentionAndToday(container);
@@ -46351,7 +46511,7 @@ async function renderTripsyEventsListImpl() {
   container.querySelectorAll("[data-tripsy-review-proposals]").forEach(btn => {
     btn.addEventListener("click", e => {
       e.stopPropagation();
-      navigate('tripsyparsereview');
+      navigate('tripsyparsereview', btn.dataset.key || undefined);
     });
   });
 
@@ -48229,6 +48389,41 @@ function tripsyParseCancellationRowHtml(proposal, ev, trips) {
     </div>`;
 }
 
+// The trips a pending proposal event belongs to: every trip whose dates cover
+// its day, or -- for a cancellation -- the trip(s) holding the event it cancels.
+// ONE rule shared by the trip card's review badge (what it counts) and the
+// review page opened from that badge (what it lists), so the two always agree.
+function tripsyProposalEventTripKeys(ev, trips) {
+  if (!ev) return [];
+  if (tripsyProposalIsCancellation(ev)) {
+    return [...new Set(tripsyCancellationTargets(ev, trips).map(x => x.trip && x.trip.key).filter(Boolean))];
+  }
+  const f = ev.fields || {};
+  return tripsyParseMatchTrips(tripsyDayKey(f.startsAt || f.departureAt), trips).map(t => t.key);
+}
+// Review Parsed Docs opened from a trip card's badge lists only that trip's
+// items ("Most of these events should not be showing up when I click the review
+// button for the ny trip," 2026-12-23 -- the badge opened the whole queue).
+// Null = everything. Set by navigate(); a session-only display state.
+let tripsyParseReviewTripKey = null;
+// Pure: the proposals to show for a trip scope. Each kept proposal is a shallow
+// copy holding only its pending events that belong to the trip (the event
+// objects themselves are the same references); `hidden` counts the pending
+// events left out.
+function tripsyParseReviewScope(proposals, trips, tripKey) {
+  if (!tripKey) return { proposals, hidden: 0 };
+  const out = [];
+  let hidden = 0;
+  for (const p of (proposals || [])) {
+    const keep = [];
+    for (const ev of (p.events || [])) {
+      if (ev.resolution !== 'pending') continue;
+      if (tripsyProposalEventTripKeys(ev, trips).includes(tripKey)) keep.push(ev); else hidden++;
+    }
+    if (keep.length) out.push({ ...p, events: keep });
+  }
+  return { proposals: out, hidden };
+}
 function tripsyParseReviewCardHtml(proposal, pendingChanges) {
   const pendingEvents = proposal.events.filter(e => e.resolution === 'pending');
   const byDay = new Map();
@@ -48311,11 +48506,31 @@ async function renderTripsyParseReview() {
   try { await tripsyAutoIgnoreDuplicateProposals(); } catch (e) { console.error('duplicate-proposal sweep failed on review page:', e); }
 
   const allProposals = await Store.listTripsyParseProposals();
-  const proposals = allProposals.filter(p => p.events.some(e => e.resolution === 'pending'));
-  if (!proposals.length) {
+  const everyPending = allProposals.filter(p => p.events.some(e => e.resolution === 'pending'));
+  if (!everyPending.length) {
+    tripsyParseReviewTripKey = null;
     container.innerHTML = `<div class="card"><div class="empty-state">Nothing waiting for review. 🎉</div></div>`;
     return;
   }
+  // Opened from a trip card's badge: only that trip's items, with a way out to
+  // the rest. A trip that no longer exists, or has nothing left, drops the scope.
+  let scopeTrip = tripsyParseReviewTripKey ? trips.find(t => t.key === tripsyParseReviewTripKey) : null;
+  let scoped = tripsyParseReviewScope(everyPending, trips, scopeTrip ? scopeTrip.key : null);
+  let scopeNote = '';
+  if (scopeTrip && !scoped.proposals.length) {
+    scopeNote = `Nothing left to review for ${scopeTrip.name || 'that trip'} — showing everything else.`;
+    scopeTrip = null;
+    tripsyParseReviewTripKey = null;
+    scoped = { proposals: everyPending, hidden: 0 };
+  } else if (!scopeTrip) {
+    tripsyParseReviewTripKey = null;
+  }
+  const proposals = scoped.proposals;
+  const scopeBarHtml = scopeTrip ? `
+    <div class="card" data-parse-scope-bar style="margin-bottom:16px; display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+      <div style="font-size:13px;">Showing only items for <b>${esc(scopeTrip.name || 'this trip')}</b>${scoped.hidden ? ` · ${scoped.hidden} other item${scoped.hidden === 1 ? '' : 's'} waiting` : ''}</div>
+      <button class="btn" data-parse-scope-all style="font-size:12px; padding:5px 12px;">Show all</button>
+    </div>` : (scopeNote ? `<div class="card" data-parse-scope-bar style="margin-bottom:16px; font-size:13px; color:var(--muted);">${esc(scopeNote)}</div>` : '');
   // Conflict-checking reads the real pending-changes queue (not just this
   // session's own accepted proposal events) so it also catches manually-
   // added items and anything accepted in an earlier review session --
@@ -48337,7 +48552,9 @@ async function renderTripsyParseReview() {
       unmatched.push({ proposal: p, event: ev });
     }
   }
-  const clusters = tripsyParseFindClusters(unmatched);
+  // A "create a new trip" offer is about events that fit NO trip, so it is not
+  // shown while the page is scoped to one.
+  const clusters = scopeTrip ? [] : tripsyParseFindClusters(unmatched);
   const clusterHtml = clusters.map(c => {
     const refs = c.events.map(x => `${x.proposal.id}:${x.event.id}`).join(',');
     const defaultName = String(c.events[0].proposal.sourceFileName || 'New Trip').replace(/\.[a-z0-9]+$/i, '');
@@ -48352,7 +48569,9 @@ async function renderTripsyParseReview() {
         </div>
       </div>`;
   }).join('');
-  container.innerHTML = clusterHtml + proposals.map(p => tripsyParseReviewCardHtml(p, pendingChanges)).join('');
+  container.innerHTML = scopeBarHtml + clusterHtml + proposals.map(p => tripsyParseReviewCardHtml(p, pendingChanges)).join('');
+  const scopeAllBtn = container.querySelector("[data-parse-scope-all]");
+  if (scopeAllBtn) scopeAllBtn.addEventListener("click", () => { tripsyParseReviewTripKey = null; renderTripsyParseReview(); });
 
   // Every action below follows the same shape: mutate, then re-render this
   // whole page fresh (matches how the rest of the Tripsy Trips code
@@ -48649,7 +48868,9 @@ function tripsyTripsLoadLooksNotShared() {
 async function ensureTripsyDecrypted() {
   if (tripsyDecryptedTrips) return tripsyDecryptedTrips;
   try {
-    tripsyDecryptedTrips = await fetchTripsDataFromDrive();
+    // Trips saved before the flight-dates rule are corrected in memory here; the
+    // next ordinary save of trips-data.json carries the corrected dates.
+    tripsyDecryptedTrips = tripsyApplyFlightDatesToTrips(await fetchTripsDataFromDrive());
     tripsyTripsLoadError = null;
     // Second prune pass, now that the trip-scoped rules have real trips to
     // judge against (the sign-in pass ran with null). In-memory, owner-only.

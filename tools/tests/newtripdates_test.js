@@ -102,10 +102,10 @@ assert(!cardFn.includes('data-parse-cluster-box') && !cardFn.includes('tripsyPar
 
 // ---- (3) clustering across proposals ----
 const renderSrc = extractFn('renderTripsyParseReview');
-assert(/const clusters = tripsyParseFindClusters\(unmatched\);/.test(renderSrc), 'THE FIX: the page computes clusters over ALL proposals\' unmatched events');
+assert(/const clusters = scopeTrip \? \[\] : tripsyParseFindClusters\(unmatched\);/.test(renderSrc), 'THE FIX: the page computes clusters over ALL proposals\' unmatched events');
 assert(/for \(const p of proposals\) \{\s*\n\s*for \(const ev of p\.events\) \{/.test(renderSrc), 'the unmatched set is gathered across every proposal, not per card');
 assert(/data-parse-cluster-box data-event-refs=/.test(renderSrc), 'each cluster box carries "<proposalId>:<eventId>" refs, since it can span proposals');
-assert(/container\.innerHTML = clusterHtml \+ proposals\.map/.test(renderSrc), 'cluster offers render once, above the cards');
+assert(/container\.innerHTML = scopeBarHtml \+ clusterHtml \+ proposals\.map/.test(renderSrc), 'cluster offers render once, above the cards');
 assert(/box\.dataset\.eventRefs\.split\(','\)/.test(renderSrc) && /const i = ref\.indexOf\(':'\);/.test(renderSrc),
   'the accept handler resolves each ref back to its own proposal + event');
 assert(/proposalId: proposal\.id,\s*\n\s*eventId: ev\.id,/.test(renderSrc), 'every event change names the proposal it belongs to');
