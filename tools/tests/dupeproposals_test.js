@@ -87,6 +87,7 @@ assert(tripsyProposalEventIsDuplicate(pev('transportation', { departureAt: '2026
 // ---- executed: the sweep, with a stubbed store ----
 (async () => {
   global.tripsyProposalEventIsLocalOuting = () => false; // the home-town rule has its own suite
+  global.tripsyProposalIsCancellation = () => false;     // unmatched cancellations: cancelunmatched_test.js
   const sweepSrc = extractFn('tripsyAutoIgnoreDuplicateProposals')
     .replace(/^async function /, 'var tripsyAutoIgnoreDuplicateProposals = async function ');
   let persisted = 0;

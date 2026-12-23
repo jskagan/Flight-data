@@ -629,6 +629,13 @@ step 4; git history has it if ever needed.
   HOLDS the cancelled event. The in-app parser's schema has a `cancellation` boolean that maps
   to `action: 'cancel'`; the cloud routine's prompt must be told the same shape (it is edited
   by the owner at claude.ai/code/routines). `cancelproposal_test.js`.
+  **A cancellation that matches NOTHING on any trip is never shown** ("Don't ask me to do
+  anything with events that are not on our calendar and are then cancelled," 2026-12-23 — a
+  Morrison's booking made and cancelled before it was ever imported showed a Dismiss card):
+  `tripsyAutoIgnoreDuplicateProposals` resolves it `cancelled` + `autoIgnored: 'unmatched'`, and
+  rejects (`autoIgnored: 'cancelled'`) every still-pending booking it refers to
+  (`tripsyCancellationPendingTwins`, the targets rule run over pending proposal events), so
+  neither card appears. A cancellation of a TRACKED event still asks. `cancelunmatched_test.js`.
 - **A fully-parsed doc's parse label clears ITSELF — there is no acknowledge click** ("Once an
   uploaded document that is flagged for parsing has been parsed, remove that label from the
   document in the document menu," 2026-09-28). Both menu row builders

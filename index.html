@@ -28862,30 +28862,65 @@ function tripsyProposalEventIsLocalOuting(pev) {
   if (!TRIPSY_LOCAL_OUTING_CATEGORIES.has(String(f.category || '').trim().toLowerCase())) return false;
   return tripsyAddressIsLaArea(f.address);
 }
+// A cancellation for a booking that was never put on a trip asks nothing of the
+// owner ("Don't ask me to do anything with events that are not on our calendar
+// and are then cancelled," 2026-12-23). The still-pending proposal events (in any
+// proposal) that a cancellation refers to, judged by tripsyCancellationTargets'
+// own rule over the pending bookings instead of the tracked events.
+function tripsyCancellationPendingTwins(cancelPev, proposals) {
+  const pseudo = [{ events: [] }];
+  const byId = new Map();
+  for (const p of (proposals || [])) {
+    for (const e of ((p && p.events) || [])) {
+      if (!e || e === cancelPev || e.resolution !== 'pending' || tripsyProposalIsCancellation(e)) continue;
+      const id = 'pp' + byId.size;
+      byId.set(id, e);
+      pseudo[0].events.push({ tripsyRaw: { ...(e.fields || {}), resource: e.tripsyResource, id } });
+    }
+  }
+  const probe = { ...cancelPev, targetEventKey: undefined };
+  return tripsyCancellationTargets(probe, pseudo).map(x => byId.get(x.raw.id)).filter(Boolean);
+}
+
 async function tripsyAutoIgnoreDuplicateProposals() {
   if (!isOwner) return 0;
   const trips = tripsyDecryptedTrips;
   if (!trips || !trips.length) return 0;
   let ignored = 0;
   const now = new Date().toISOString();
-  for (const proposal of [...(driveData.tripsyParseProposals || [])]) {
-    let ignoredHere = 0;
+  const all = [...(driveData.tripsyParseProposals || [])];
+  for (const proposal of all) {
     for (const ev of (proposal.events || [])) {
       if (ev.resolution !== 'pending') continue;
       const why = tripsyProposalEventIsDuplicate(ev, trips) ? 'duplicate'
         : (tripsyProposalEventIsLocalOuting(ev) ? 'local' : '');
       if (!why) continue;
       Object.assign(ev, { resolution: 'rejected', autoIgnored: why, resolvedAt: now });
-      ignoredHere++;
+      ignored++;
     }
-    if (ignoredHere && proposal.events.every(e => e.resolution !== 'pending')) {
+  }
+  // A cancellation that matches nothing on any trip: drop it, and with it the
+  // pending booking it cancels, so neither is ever shown.
+  for (const proposal of all) {
+    for (const ev of (proposal.events || [])) {
+      if (ev.resolution !== 'pending' || !tripsyProposalIsCancellation(ev)) continue;
+      if (tripsyCancellationTargets(ev, trips).length) continue;
+      for (const twin of tripsyCancellationPendingTwins(ev, all)) {
+        Object.assign(twin, { resolution: 'rejected', autoIgnored: 'cancelled', resolvedAt: now });
+        ignored++;
+      }
+      Object.assign(ev, { resolution: 'cancelled', autoIgnored: 'unmatched', deletedEventKeys: [], resolvedAt: now });
+      ignored++;
+    }
+  }
+  if (ignored) {
+    for (const proposal of all) {
+      const evs = proposal.events || [];
+      if (!evs.some(e => e.resolvedAt === now) || !evs.every(e => e.resolution !== 'pending')) continue;
       const a = (driveData.tripsyAttachments || []).find(x => x.id === proposal.attachmentId);
       if (a) a.parseStatus = 'done';
       driveData.tripsyParseProposals = driveData.tripsyParseProposals.filter(p => p.id !== proposal.id);
     }
-    ignored += ignoredHere;
-  }
-  if (ignored) {
     try { await persistDriveData(); }
     catch (e) { console.error('tripsyAutoIgnoreDuplicateProposals persist failed:', e); }
   }
